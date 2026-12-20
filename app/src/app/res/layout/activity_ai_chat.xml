@@ -44,7 +44,7 @@
 
         <Button
             android:id="@+id/btn_stop_agent"
-            style="@style/Widget.MaterialComponents.Button.TextButton"
+            style="?android:attr/borderlessButtonStyle"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
             android:minWidth="0dp"

@@ -69,13 +69,13 @@
         </FrameLayout>
     </LinearLayout>
 
-    <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+    <org.autojs.autojs.theme.widget.ThemeColorFloatingActionButton
         android:id="@+id/fab_new_chat"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|end"
         android:layout_margin="20dp"
-        android:text="@string/text_ai_new_chat"
-        app:icon="@drawable/ic_ai_sparkle" />
+        android:contentDescription="@string/text_ai_new_chat"
+        android:src="@drawable/ic_ai_sparkle" />
 
 </androidx.coordinatorlayout.widget.CoordinatorLayout>

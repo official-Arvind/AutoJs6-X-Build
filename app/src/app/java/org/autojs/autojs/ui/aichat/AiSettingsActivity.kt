@@ -10,7 +10,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
-import com.google.android.material.textfield.TextInputEditText
+import android.widget.EditText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -27,10 +27,10 @@ class AiSettingsActivity : BaseActivity() {
     private lateinit var rbGemini: RadioButton
     private lateinit var rbClaude: RadioButton
     private lateinit var rbOpenAi: RadioButton
-    private lateinit var etApiKey: TextInputEditText
-    private lateinit var etBaseUrl: TextInputEditText
-    private lateinit var etModel: TextInputEditText
-    private lateinit var etMaxSteps: TextInputEditText
+    private lateinit var etApiKey: EditText
+    private lateinit var etBaseUrl: EditText
+    private lateinit var etModel: EditText
+    private lateinit var etMaxSteps: EditText
     private lateinit var btnFetchModels: Button
     private lateinit var btnSave: Button
     private lateinit var tvDeviceSummary: TextView

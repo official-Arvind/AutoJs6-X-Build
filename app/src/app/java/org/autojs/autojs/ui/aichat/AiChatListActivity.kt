@@ -17,7 +17,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+import org.autojs.autojs.theme.widget.ThemeColorFloatingActionButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -40,7 +40,7 @@ class AiChatListActivity : BaseActivity() {
     private lateinit var bannerStatus: TextView
     private lateinit var recyclerView: RecyclerView
     private lateinit var emptyView: View
-    private lateinit var fabNewChat: ExtendedFloatingActionButton
+    private lateinit var fabNewChat: ThemeColorFloatingActionButton
 
     private val sessions = mutableListOf<AiChatSession>()
     private lateinit var adapter: SessionAdapter
