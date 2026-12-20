@@ -187,7 +187,16 @@ class AiAgentRunner(
                 return
             }
             onStatus("Step $step/$maxSteps: Thinking (${config.provider.displayName} / ${config.model})...")
-            val response = AiLlmClient.chatWithTools(config, systemPrompt, llmMessages, tools)
+            val response = AiLlmClient.chatWithTools(
+                config = config,
+                systemPrompt = systemPrompt,
+                messages = llmMessages,
+                tools = tools,
+                isCancelled = { cancelled.get() },
+                onRetryWait = { attempt, maxRetries, waitSec, reason ->
+                    onStatus("Server busy ($reason) — auto-retrying $attempt/$maxRetries in ${waitSec}s...")
+                },
+            )
 
             if (cancelled.get()) {
                 onAssistantText("Stopped by user.")

@@ -102,20 +102,72 @@ object AiLlmClient {
         }
     }
 
+    class AiApiException(
+        val httpCode: Int,
+        val retryable: Boolean,
+        val userMessage: String,
+    ) : IOException(userMessage)
+
+    private fun parseFriendlyError(provider: String, code: Int, body: String): AiApiException {
+        val retryable = code == 429 || code == 500 || code == 502 || code == 503 || code == 504
+        val parsed = runCatching {
+            val root = JSONObject(body)
+            val errObj = root.optJSONObject("error")
+            if (errObj != null) {
+                val msg = errObj.optString("message").trim()
+                val status = errObj.optString("status").ifBlank { errObj.optString("type") }.trim()
+                if (msg.isNotBlank()) {
+                    if (status.isNotBlank()) "$provider $code ($status): $msg" else "$provider $code: $msg"
+                } else null
+            } else null
+        }.getOrNull()
+        val finalMsg = parsed ?: "$provider HTTP $code: ${body.take(300).trim()}"
+        return AiApiException(code, retryable, finalMsg)
+    }
+
     fun chatWithTools(
         config: AiRuntimeConfig,
         systemPrompt: String,
         messages: List<LlmTurnMessage>,
         tools: List<AgentToolSpec>,
+        isCancelled: () -> Boolean = { false },
+        onRetryWait: (attempt: Int, maxAttempts: Int, waitSec: Int, reason: String) -> Unit = { _, _, _, _ -> },
     ): LlmTurnResponse {
         if (config.apiKey.isBlank()) {
             throw IOException("API key is empty. Open AI API Settings and configure ${config.provider.displayName}.")
         }
-        return when (config.provider) {
-            AiProvider.GEMINI -> callGemini(config, systemPrompt, messages, tools)
-            AiProvider.CLAUDE -> callClaude(config, systemPrompt, messages, tools)
-            AiProvider.OPENAI -> callOpenAi(config, systemPrompt, messages, tools)
+        val maxAttempts = 4
+        val backoffSecs = intArrayOf(2, 5, 10)
+        var lastError: Exception? = null
+        for (attempt in 1..maxAttempts) {
+            if (isCancelled()) throw IOException("Stopped by user.")
+            try {
+                return when (config.provider) {
+                    AiProvider.GEMINI -> callGemini(config, systemPrompt, messages, tools)
+                    AiProvider.CLAUDE -> callClaude(config, systemPrompt, messages, tools)
+                    AiProvider.OPENAI -> callOpenAi(config, systemPrompt, messages, tools)
+                }
+            } catch (e: AiApiException) {
+                lastError = e
+                if (!e.retryable || attempt >= maxAttempts) throw e
+                val waitSec = backoffSecs[(attempt - 1).coerceAtMost(backoffSecs.lastIndex)]
+                onRetryWait(attempt, maxAttempts - 1, waitSec, "HTTP ${e.httpCode}")
+                for (tick in 0 until waitSec * 4) {
+                    if (isCancelled()) throw IOException("Stopped by user.")
+                    Thread.sleep(250)
+                }
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt >= maxAttempts) throw e
+                val waitSec = backoffSecs[(attempt - 1).coerceAtMost(backoffSecs.lastIndex)]
+                onRetryWait(attempt, maxAttempts - 1, waitSec, e.javaClass.simpleName)
+                for (tick in 0 until waitSec * 4) {
+                    if (isCancelled()) throw IOException("Stopped by user.")
+                    Thread.sleep(250)
+                }
+            }
         }
+        throw lastError ?: IOException("Request failed after retries.")
     }
 
     private fun callGemini(
@@ -199,7 +251,7 @@ object AiLlmClient {
 
         httpClient.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw IOException("Gemini HTTP ${resp.code}: ${body.take(500)}")
+            if (!resp.isSuccessful) throw parseFriendlyError("Gemini", resp.code, body)
             val root = JSONObject(body)
             val candidates = root.optJSONArray("candidates")
                 ?: throw IOException("Gemini returned no candidates: ${body.take(400)}")
@@ -304,7 +356,7 @@ object AiLlmClient {
 
         httpClient.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw IOException("Claude HTTP ${resp.code}: ${body.take(500)}")
+            if (!resp.isSuccessful) throw parseFriendlyError("Claude", resp.code, body)
             val root = JSONObject(body)
             val content = root.optJSONArray("content") ?: JSONArray()
             val textSb = StringBuilder()
@@ -400,7 +452,7 @@ object AiLlmClient {
 
         httpClient.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw IOException("OpenAI HTTP ${resp.code}: ${body.take(500)}")
+            if (!resp.isSuccessful) throw parseFriendlyError("OpenAI", resp.code, body)
             val root = JSONObject(body)
             val choices = root.optJSONArray("choices")
                 ?: throw IOException("OpenAI returned no choices: ${body.take(400)}")

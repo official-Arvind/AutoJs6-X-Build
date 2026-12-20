@@ -1,5 +1,7 @@
 package org.autojs.autojs.ui.aichat
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -66,7 +68,6 @@ class AiChatActivity : BaseActivity() {
 
         toolbar = findViewById(R.id.toolbar)
         toolbar.title = session.scriptName
-        toolbar.subtitle = File(session.scriptPath).name
         setSupportActionBar(toolbar)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         toolbar.setNavigationOnClickListener { finish() }
@@ -78,7 +79,12 @@ class AiChatActivity : BaseActivity() {
         etPrompt = findViewById(R.id.et_prompt)
         btnSend = findViewById(R.id.btn_send)
 
-        adapter = MessageAdapter(session.messages)
+        adapter = MessageAdapter(
+            items = session.messages,
+            onCopy = { copyToClipboard(it) },
+            onRetry = { retryLastPrompt() },
+            onSwitchModel = { AiSettingsActivity.launch(this) },
+        )
         recycler.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         recycler.adapter = adapter
 
@@ -93,7 +99,7 @@ class AiChatActivity : BaseActivity() {
             appendMessage(
                 AiChatMessage(
                     role = "assistant",
-                    content = "Ready to build `${session.scriptName}.js`. Tell me step-by-step what you want automated—I'll detect your device/root capabilities, write the script, run it live, inspect the UI, and refine it until it works."
+                    content = "Ready to build **${session.scriptName}.js**. Describe step-by-step what you want automated—I'll auto-detect your device/root capabilities, write the script, run it live, inspect the UI, and refine it until it works."
                 )
             )
         }
@@ -104,9 +110,20 @@ class AiChatActivity : BaseActivity() {
         toolbar.navigationIcon?.setTint(ThemeColorManager.getDayOrNightColorByLuminance(this))
     }
 
+    override fun onResume() {
+        super.onResume()
+        refreshToolbarSubtitle()
+    }
+
     override fun onDestroy() {
         activeRunner?.cancel()
         super.onDestroy()
+    }
+
+    private fun refreshToolbarSubtitle() {
+        val cfg = AiConfigStore.loadActive(this)
+        val fileName = File(session.scriptPath).name
+        toolbar.subtitle = "$fileName • ${cfg.model}"
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -137,9 +154,16 @@ class AiChatActivity : BaseActivity() {
                 true
             }
             R.id.action_clear_chat -> {
-                session.messages.clear()
-                AiSessionStore.upsert(this, session)
-                adapter.notifyDataSetChanged()
+                AlertDialog.Builder(this)
+                    .setTitle("Clear Chat History?")
+                    .setMessage("This clears messages in this chat. Your ${session.scriptName}.js file stays intact.")
+                    .setPositiveButton("Clear") { _, _ ->
+                        session.messages.clear()
+                        AiSessionStore.upsert(this, session)
+                        adapter.notifyDataSetChanged()
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
                 true
             }
             else -> super.onOptionsItemSelected(item)
@@ -149,6 +173,7 @@ class AiChatActivity : BaseActivity() {
     private fun showScriptViewerDialog() {
         val f = File(session.scriptPath)
         val content = if (f.exists()) f.readText(Charsets.UTF_8) else "(File not written yet)"
+        val lines = content.lines().size
         val tv = TextView(this).apply {
             text = content
             textSize = 12f
@@ -158,10 +183,17 @@ class AiChatActivity : BaseActivity() {
         }
         val scroll = ScrollView(this).apply { addView(tv) }
         AlertDialog.Builder(this)
-            .setTitle("${session.scriptName}.js")
+            .setTitle("${session.scriptName}.js ($lines lines)")
             .setView(scroll)
             .setPositiveButton(android.R.string.ok, null)
+            .setNeutralButton("Copy") { _, _ -> copyToClipboard(content) }
             .show()
+    }
+
+    private fun copyToClipboard(text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("AutoJs6 X", text))
+        Toast.makeText(this, "Copied to clipboard", Toast.LENGTH_SHORT).show()
     }
 
     private fun sendCurrentPrompt() {
@@ -177,7 +209,38 @@ class AiChatActivity : BaseActivity() {
 
         etPrompt.setText("")
         appendMessage(AiChatMessage(role = "user", content = text))
-        setRunningState(true, "Starting AI agent (${cfg.provider.displayName} / ${cfg.model})...")
+        executeAgentForPrompt(text)
+    }
+
+    private fun retryLastPrompt() {
+        if (activeJob?.isActive == true) return
+        val lastUser = session.messages.lastOrNull { it.role == "user" }?.content
+        if (lastUser.isNullOrBlank()) {
+            Toast.makeText(this, "Nothing to retry yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // Remove trailing error bubbles before retrying cleanly
+        var removed = false
+        while (session.messages.isNotEmpty() && session.messages.last().role == "error") {
+            session.messages.removeAt(session.messages.lastIndex)
+            removed = true
+        }
+        if (removed) {
+            AiSessionStore.upsert(this, session)
+            adapter.notifyDataSetChanged()
+        }
+        executeAgentForPrompt(lastUser)
+    }
+
+    private fun executeAgentForPrompt(promptText: String) {
+        val cfg = AiConfigStore.loadActive(this)
+        if (cfg.apiKey.isBlank()) {
+            Toast.makeText(this, "Set your API key in AI API Settings first", Toast.LENGTH_LONG).show()
+            AiSettingsActivity.launch(this)
+            return
+        }
+
+        setRunningState(true, "Connecting to ${cfg.provider.displayName} (${cfg.model})...")
 
         val runner = AiAgentRunner(
             context = applicationContext,
@@ -199,15 +262,11 @@ class AiChatActivity : BaseActivity() {
         activeRunner = runner
 
         activeJob = lifecycleScope.launch(Dispatchers.IO) {
-            val res = runCatching { runner.runTurn(text) }
+            val res = runCatching { runner.runTurn(promptText) }
             withContext(Dispatchers.Main) {
                 res.onFailure { err ->
-                    appendMessage(
-                        AiChatMessage(
-                            role = "assistant",
-                            content = "Error: ${err.message ?: err.toString()}"
-                        )
-                    )
+                    val msg = err.message?.takeIf { it.isNotBlank() } ?: err.toString()
+                    appendMessage(AiChatMessage(role = "error", content = msg))
                 }
                 activeRunner = null
                 setRunningState(false, "")
@@ -219,6 +278,7 @@ class AiChatActivity : BaseActivity() {
         statusBar.visibility = if (running) View.VISIBLE else View.GONE
         tvStatus.text = status
         btnSend.isEnabled = !running
+        btnSend.alpha = if (running) 0.45f else 1.0f
         etPrompt.isEnabled = !running
     }
 
@@ -231,26 +291,34 @@ class AiChatActivity : BaseActivity() {
 
     private class MessageAdapter(
         private val items: List<AiChatMessage>,
+        private val onCopy: (String) -> Unit,
+        private val onRetry: () -> Unit,
+        private val onSwitchModel: () -> Unit,
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+
+        private val expandedTools = HashSet<String>()
 
         companion object {
             private const val TYPE_USER = 1
             private const val TYPE_ASSISTANT = 2
             private const val TYPE_TOOL = 3
+            private const val TYPE_ERROR = 4
         }
 
         override fun getItemViewType(position: Int): Int = when (items[position].role) {
             "user" -> TYPE_USER
             "tool" -> TYPE_TOOL
+            "error" -> TYPE_ERROR
             else -> TYPE_ASSISTANT
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val inf = LayoutInflater.from(parent.context)
             return when (viewType) {
-                TYPE_USER -> TextVH(inf.inflate(R.layout.item_ai_message_user, parent, false))
+                TYPE_USER -> UserVH(inf.inflate(R.layout.item_ai_message_user, parent, false))
                 TYPE_TOOL -> ToolVH(inf.inflate(R.layout.item_ai_message_tool, parent, false))
-                else -> TextVH(inf.inflate(R.layout.item_ai_message_assistant, parent, false))
+                TYPE_ERROR -> ErrorVH(inf.inflate(R.layout.item_ai_message_error, parent, false))
+                else -> AssistantVH(inf.inflate(R.layout.item_ai_message_assistant, parent, false))
             }
         }
 
@@ -259,21 +327,56 @@ class AiChatActivity : BaseActivity() {
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             val m = items[position]
             when (holder) {
-                is TextVH -> holder.tv.text = m.content
+                is UserVH -> {
+                    holder.tv.text = m.content
+                    holder.time.text = AiTextFormatter.formatTime(m.timestamp)
+                }
+                is AssistantVH -> {
+                    holder.tv.text = AiTextFormatter.formatMarkdown(m.content)
+                    holder.time.text = AiTextFormatter.formatTime(m.timestamp)
+                    holder.btnCopy.setOnClickListener { onCopy(m.content) }
+                }
                 is ToolVH -> {
-                    holder.header.text = "Tool: ${m.toolName}"
+                    val expanded = expandedTools.contains(m.id)
+                    holder.header.text = "Tool • ${m.toolName}"
                     holder.body.text = m.content
+                    holder.body.maxLines = if (expanded) 100 else 4
+                    holder.toggle.text = if (expanded) "Tap to collapse" else "Tap to expand"
+                    holder.card.setOnClickListener {
+                        if (expanded) expandedTools.remove(m.id) else expandedTools.add(m.id)
+                        notifyItemChanged(holder.bindingAdapterPosition)
+                    }
+                }
+                is ErrorVH -> {
+                    holder.body.text = m.content
+                    holder.btnRetry.setOnClickListener { onRetry() }
+                    holder.btnSwitch.setOnClickListener { onSwitchModel() }
                 }
             }
         }
 
-        class TextVH(v: View) : RecyclerView.ViewHolder(v) {
+        class UserVH(v: View) : RecyclerView.ViewHolder(v) {
             val tv: TextView = v.findViewById(R.id.tv_message)
+            val time: TextView = v.findViewById(R.id.tv_time)
+        }
+
+        class AssistantVH(v: View) : RecyclerView.ViewHolder(v) {
+            val tv: TextView = v.findViewById(R.id.tv_message)
+            val time: TextView = v.findViewById(R.id.tv_time)
+            val btnCopy: TextView = v.findViewById(R.id.btn_copy)
         }
 
         class ToolVH(v: View) : RecyclerView.ViewHolder(v) {
+            val card: View = v.findViewById(R.id.tool_card)
             val header: TextView = v.findViewById(R.id.tv_tool_header)
+            val toggle: TextView = v.findViewById(R.id.tv_tool_toggle)
             val body: TextView = v.findViewById(R.id.tv_tool_body)
+        }
+
+        class ErrorVH(v: View) : RecyclerView.ViewHolder(v) {
+            val body: TextView = v.findViewById(R.id.tv_error_body)
+            val btnRetry: TextView = v.findViewById(R.id.btn_retry)
+            val btnSwitch: TextView = v.findViewById(R.id.btn_switch_model)
         }
     }
 
