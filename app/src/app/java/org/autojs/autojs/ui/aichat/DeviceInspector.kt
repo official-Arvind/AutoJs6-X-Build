@@ -164,8 +164,8 @@ object DeviceInspector {
                     val indent = "  ".repeat(depth.coerceAtMost(8))
                     sb.append(indent).append("[$cls]")
                     if (id.isNotEmpty()) sb.append(" id=").append(id)
-                    if (text.isNotEmpty()) sb.append(" text="").append(text.take(80)).append(""")
-                    if (desc.isNotEmpty()) sb.append(" desc="").append(desc.take(80)).append(""")
+                    if (text.isNotEmpty()) sb.append(" text=\"").append(text.take(80)).append("\"")
+                    if (desc.isNotEmpty()) sb.append(" desc=\"").append(desc.take(80)).append("\"")
                     val flags = buildList {
                         if (clickable) add("click")
                         if (editable) add("edit")

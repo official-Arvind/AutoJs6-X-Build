@@ -33,7 +33,7 @@ object AiSessionStore {
     fun sanitizeScriptName(raw: String): String {
         val cleaned = raw.trim()
             .removeSuffix(".js")
-            .replace(Regex("[/\\:*?"<>|\r\n]+"), "_")
+            .replace(Regex("[/\\:*?\"<>|\r\n]+"), "_")
             .trim()
         return cleaned.ifEmpty { "automation_${System.currentTimeMillis() % 10000}" }
     }
