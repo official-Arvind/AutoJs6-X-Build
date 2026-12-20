@@ -6,7 +6,9 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.IOException
+import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
 
 data class AgentToolSpec(
@@ -32,9 +34,16 @@ data class LlmTurnMessage(
 
 data class LlmTurnResponse(
     val text: String,
+    val thought: String,
     val toolCalls: List<AgentToolCall>,
     val rawGeminiParts: JSONArray? = null,
 )
+
+interface LlmStreamCallbacks {
+    fun onThoughtDelta(delta: String) {}
+    fun onTextDelta(delta: String) {}
+    fun onToolCallDetected(toolName: String) {}
+}
 
 object AiLlmClient {
 
@@ -42,32 +51,48 @@ object AiLlmClient {
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
+
+    class AiApiException(
+        val httpCode: Int,
+        val retryable: Boolean,
+        val userMessage: String,
+    ) : IOException(userMessage)
+
+    private fun parseFriendlyError(provider: String, code: Int, body: String): AiApiException {
+        val retryable = code == 429 || code == 500 || code == 502 || code == 503 || code == 504
+        val parsed = runCatching {
+            val trimmed = body.trim()
+            val root = if (trimmed.startsWith("[")) JSONArray(trimmed).getJSONObject(0) else JSONObject(trimmed)
+            val errObj = root.optJSONObject("error")
+            if (errObj != null) {
+                val msg = errObj.optString("message").trim()
+                val status = errObj.optString("status").ifBlank { errObj.optString("type") }.trim()
+                if (msg.isNotBlank()) {
+                    if (status.isNotBlank()) "$provider $code ($status): $msg" else "$provider $code: $msg"
+                } else null
+            } else null
+        }.getOrNull()
+        val finalMsg = parsed ?: "$provider HTTP $code: ${body.take(300).trim()}"
+        return AiApiException(code, retryable, finalMsg)
+    }
 
     fun fetchModels(provider: AiProvider, apiKey: String, baseUrl: String): List<String> {
         val cleanBase = baseUrl.trim().trimEnd('/').ifEmpty { provider.defaultBaseUrl }
         val reqBuilder = Request.Builder()
         when (provider) {
-            AiProvider.GEMINI -> {
-                reqBuilder.url("$cleanBase/models?key=$apiKey&pageSize=100")
-            }
-            AiProvider.CLAUDE -> {
-                reqBuilder.url("$cleanBase/models?limit=100")
-                    .header("x-api-key", apiKey)
-                    .header("anthropic-version", "2023-06-01")
-            }
-            AiProvider.OPENAI -> {
-                reqBuilder.url("$cleanBase/models")
-                    .header("Authorization", "Bearer $apiKey")
-            }
+            AiProvider.GEMINI -> reqBuilder.url("$cleanBase/models?key=$apiKey&pageSize=100")
+            AiProvider.CLAUDE -> reqBuilder.url("$cleanBase/models?limit=100")
+                .header("x-api-key", apiKey)
+                .header("anthropic-version", "2023-06-01")
+            AiProvider.OPENAI -> reqBuilder.url("$cleanBase/models")
+                .header("Authorization", "Bearer $apiKey")
         }
         httpClient.newCall(reqBuilder.get().build()).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw IOException("HTTP ${resp.code}: ${body.take(400)}")
-            }
+            if (!resp.isSuccessful) throw parseFriendlyError(provider.displayName, resp.code, body)
             val root = JSONObject(body)
             return when (provider) {
                 AiProvider.GEMINI -> {
@@ -102,34 +127,12 @@ object AiLlmClient {
         }
     }
 
-    class AiApiException(
-        val httpCode: Int,
-        val retryable: Boolean,
-        val userMessage: String,
-    ) : IOException(userMessage)
-
-    private fun parseFriendlyError(provider: String, code: Int, body: String): AiApiException {
-        val retryable = code == 429 || code == 500 || code == 502 || code == 503 || code == 504
-        val parsed = runCatching {
-            val root = JSONObject(body)
-            val errObj = root.optJSONObject("error")
-            if (errObj != null) {
-                val msg = errObj.optString("message").trim()
-                val status = errObj.optString("status").ifBlank { errObj.optString("type") }.trim()
-                if (msg.isNotBlank()) {
-                    if (status.isNotBlank()) "$provider $code ($status): $msg" else "$provider $code: $msg"
-                } else null
-            } else null
-        }.getOrNull()
-        val finalMsg = parsed ?: "$provider HTTP $code: ${body.take(300).trim()}"
-        return AiApiException(code, retryable, finalMsg)
-    }
-
     fun chatWithTools(
         config: AiRuntimeConfig,
         systemPrompt: String,
         messages: List<LlmTurnMessage>,
         tools: List<AgentToolSpec>,
+        callbacks: LlmStreamCallbacks = object : LlmStreamCallbacks {},
         isCancelled: () -> Boolean = { false },
         onRetryWait: (attempt: Int, maxAttempts: Int, waitSec: Int, reason: String) -> Unit = { _, _, _, _ -> },
     ): LlmTurnResponse {
@@ -143,9 +146,9 @@ object AiLlmClient {
             if (isCancelled()) throw IOException("Stopped by user.")
             try {
                 return when (config.provider) {
-                    AiProvider.GEMINI -> callGemini(config, systemPrompt, messages, tools)
-                    AiProvider.CLAUDE -> callClaude(config, systemPrompt, messages, tools)
-                    AiProvider.OPENAI -> callOpenAi(config, systemPrompt, messages, tools)
+                    AiProvider.GEMINI -> callGeminiStream(config, systemPrompt, messages, tools, callbacks, isCancelled)
+                    AiProvider.CLAUDE -> callClaudeStream(config, systemPrompt, messages, tools, callbacks, isCancelled)
+                    AiProvider.OPENAI -> callOpenAiStream(config, systemPrompt, messages, tools, callbacks, isCancelled)
                 }
             } catch (e: AiApiException) {
                 lastError = e
@@ -157,6 +160,7 @@ object AiLlmClient {
                     Thread.sleep(250)
                 }
             } catch (e: IOException) {
+                if (e.message == "Stopped by user.") throw e
                 lastError = e
                 if (attempt >= maxAttempts) throw e
                 val waitSec = backoffSecs[(attempt - 1).coerceAtMost(backoffSecs.lastIndex)]
@@ -170,12 +174,12 @@ object AiLlmClient {
         throw lastError ?: IOException("Request failed after retries.")
     }
 
-    private fun callGemini(
-        config: AiRuntimeConfig,
+    private fun buildGeminiPayload(
         systemPrompt: String,
         messages: List<LlmTurnMessage>,
         tools: List<AgentToolSpec>,
-    ): LlmTurnResponse {
+        includeThoughts: Boolean,
+    ): JSONObject {
         val contents = JSONArray()
         var i = 0
         while (i < messages.size) {
@@ -243,63 +247,129 @@ object AiLlmClient {
             .put("contents", contents)
             .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", decls)))
 
-        val url = "${config.baseUrl}/models/${config.model}:generateContent?key=${config.apiKey}"
-        val req = Request.Builder()
-            .url(url)
-            .post(payload.toString().toRequestBody(jsonMediaType))
-            .build()
-
-        httpClient.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw parseFriendlyError("Gemini", resp.code, body)
-            val root = JSONObject(body)
-            val candidates = root.optJSONArray("candidates")
-                ?: throw IOException("Gemini returned no candidates: ${body.take(400)}")
-            val content = candidates.getJSONObject(0).optJSONObject("content")
-                ?: throw IOException("Gemini candidate missing content")
-            val parts = content.optJSONArray("parts") ?: JSONArray()
-            val textSb = StringBuilder()
-            val calls = mutableListOf<AgentToolCall>()
-            for (idx in 0 until parts.length()) {
-                val p = parts.getJSONObject(idx)
-                if (p.has("text") && !p.optBoolean("thought", false)) {
-                    textSb.append(p.optString("text"))
-                }
-                val fc = p.optJSONObject("functionCall")
-                if (fc != null) {
-                    calls.add(
-                        AgentToolCall(
-                            id = "gemini_${System.nanoTime()}_$idx",
-                            name = fc.optString("name"),
-                            arguments = fc.optJSONObject("args") ?: JSONObject(),
-                        )
-                    )
-                }
-            }
-            return LlmTurnResponse(textSb.toString().trim(), calls, parts)
+        if (includeThoughts) {
+            payload.put(
+                "generationConfig",
+                JSONObject().put("thinkingConfig", JSONObject().put("includeThoughts", true))
+            )
         }
+        return payload
     }
 
-    private fun callClaude(
+    private fun callGeminiStream(
         config: AiRuntimeConfig,
         systemPrompt: String,
         messages: List<LlmTurnMessage>,
         tools: List<AgentToolSpec>,
+        callbacks: LlmStreamCallbacks,
+        isCancelled: () -> Boolean,
+    ): LlmTurnResponse {
+        val url = "${config.baseUrl}/models/${config.model}:streamGenerateContent?alt=sse&key=${config.apiKey}"
+        var payload = buildGeminiPayload(systemPrompt, messages, tools, includeThoughts = true)
+
+        fun executeOnce(bodyObj: JSONObject): LlmTurnResponse {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "text/event-stream")
+                .post(bodyObj.toString().toRequestBody(jsonMediaType))
+                .build()
+            val call = httpClient.newCall(req)
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val errBody = resp.body?.string().orEmpty()
+                    throw parseFriendlyError("Gemini", resp.code, errBody)
+                }
+                val stream = resp.body?.byteStream() ?: throw IOException("Empty Gemini stream")
+                val textSb = StringBuilder()
+                val thoughtSb = StringBuilder()
+                val calls = mutableListOf<AgentToolCall>()
+                val rawParts = JSONArray()
+
+                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { br ->
+                    var line: String?
+                    while (br.readLine().also { line = it } != null) {
+                        if (isCancelled()) {
+                            call.cancel()
+                            throw IOException("Stopped by user.")
+                        }
+                        val l = line!!.trim()
+                        if (!l.startsWith("data:")) continue
+                        val data = l.removePrefix("data:").trim()
+                        if (data.isEmpty() || data == "[DONE]") continue
+                        val chunk = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                        val cand = chunk.optJSONArray("candidates")?.optJSONObject(0) ?: continue
+                        val parts = cand.optJSONObject("content")?.optJSONArray("parts") ?: continue
+                        for (idx in 0 until parts.length()) {
+                            val p = parts.getJSONObject(idx)
+                            val isThought = p.optBoolean("thought", false)
+                            if (p.has("text")) {
+                                val t = p.optString("text", "")
+                                if (t.isNotEmpty()) {
+                                    if (isThought) {
+                                        thoughtSb.append(t)
+                                        callbacks.onThoughtDelta(t)
+                                    } else {
+                                        textSb.append(t)
+                                        callbacks.onTextDelta(t)
+                                    }
+                                }
+                            }
+                            val fc = p.optJSONObject("functionCall")
+                            if (fc != null) {
+                                rawParts.put(p)
+                                val name = fc.optString("name")
+                                callbacks.onToolCallDetected(name)
+                                calls.add(
+                                    AgentToolCall(
+                                        id = "gemini_${System.nanoTime()}_${calls.size}",
+                                        name = name,
+                                        arguments = fc.optJSONObject("args") ?: JSONObject(),
+                                    )
+                                )
+                            } else if (p.has("thoughtSignature")) {
+                                rawParts.put(p)
+                            }
+                        }
+                    }
+                }
+                val finalRawParts = JSONArray().apply {
+                    if (textSb.isNotEmpty()) put(JSONObject().put("text", textSb.toString()))
+                    for (k in 0 until rawParts.length()) put(rawParts.get(k))
+                }
+                return LlmTurnResponse(textSb.toString().trim(), thoughtSb.toString().trim(), calls, finalRawParts)
+            }
+        }
+
+        return try {
+            executeOnce(payload)
+        } catch (e: AiApiException) {
+            // Fallback cleanly if a specific Gemini model rejects thinkingConfig (HTTP 400)
+            if (e.httpCode == 400 && e.userMessage.contains("thinking", ignoreCase = true)) {
+                payload = buildGeminiPayload(systemPrompt, messages, tools, includeThoughts = false)
+                executeOnce(payload)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun callClaudeStream(
+        config: AiRuntimeConfig,
+        systemPrompt: String,
+        messages: List<LlmTurnMessage>,
+        tools: List<AgentToolSpec>,
+        callbacks: LlmStreamCallbacks,
+        isCancelled: () -> Boolean,
     ): LlmTurnResponse {
         val msgArr = JSONArray()
         var i = 0
         while (i < messages.size) {
             val m = messages[i]
             when (m.role) {
-                "user" -> {
-                    msgArr.put(JSONObject().put("role", "user").put("content", m.text))
-                    i++
-                }
+                "user" -> { msgArr.put(JSONObject().put("role", "user").put("content", m.text)); i++ }
                 "assistant" -> {
                     val blocks = JSONArray()
-                    if (m.text.isNotBlank()) {
-                        blocks.put(JSONObject().put("type", "text").put("text", m.text))
-                    }
+                    if (m.text.isNotBlank()) blocks.put(JSONObject().put("type", "text").put("text", m.text))
                     for (tc in m.toolCalls) {
                         blocks.put(
                             JSONObject()
@@ -343,6 +413,7 @@ object AiLlmClient {
         val payload = JSONObject()
             .put("model", config.model)
             .put("max_tokens", 8192)
+            .put("stream", true)
             .put("system", systemPrompt)
             .put("messages", msgArr)
             .put("tools", toolArr)
@@ -351,40 +422,85 @@ object AiLlmClient {
             .url("${config.baseUrl}/messages")
             .header("x-api-key", config.apiKey)
             .header("anthropic-version", "2023-06-01")
+            .header("Accept", "text/event-stream")
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
-        httpClient.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw parseFriendlyError("Claude", resp.code, body)
-            val root = JSONObject(body)
-            val content = root.optJSONArray("content") ?: JSONArray()
+        val call = httpClient.newCall(req)
+        call.execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val errBody = resp.body?.string().orEmpty()
+                throw parseFriendlyError("Claude", resp.code, errBody)
+            }
+            val stream = resp.body?.byteStream() ?: throw IOException("Empty Claude stream")
             val textSb = StringBuilder()
+            val thoughtSb = StringBuilder()
             val calls = mutableListOf<AgentToolCall>()
-            for (idx in 0 until content.length()) {
-                val block = content.getJSONObject(idx)
-                when (block.optString("type")) {
-                    "text" -> textSb.append(block.optString("text"))
-                    "tool_use" -> {
-                        calls.add(
-                            AgentToolCall(
-                                id = block.optString("id"),
-                                name = block.optString("name"),
-                                arguments = block.optJSONObject("input") ?: JSONObject(),
-                            )
-                        )
+            var curToolId = ""
+            var curToolName = ""
+            val curToolJson = StringBuilder()
+
+            BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { br ->
+                var line: String?
+                while (br.readLine().also { line = it } != null) {
+                    if (isCancelled()) {
+                        call.cancel()
+                        throw IOException("Stopped by user.")
+                    }
+                    val l = line!!.trim()
+                    if (!l.startsWith("data:")) continue
+                    val data = l.removePrefix("data:").trim()
+                    if (data.isEmpty() || data == "[DONE]") continue
+                    val ev = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                    when (ev.optString("type")) {
+                        "content_block_start" -> {
+                            val cb = ev.optJSONObject("content_block") ?: continue
+                            if (cb.optString("type") == "tool_use") {
+                                curToolId = cb.optString("id")
+                                curToolName = cb.optString("name")
+                                curToolJson.setLength(0)
+                                callbacks.onToolCallDetected(curToolName)
+                            }
+                        }
+                        "content_block_delta" -> {
+                            val delta = ev.optJSONObject("delta") ?: continue
+                            when (delta.optString("type")) {
+                                "text_delta" -> {
+                                    val t = delta.optString("text", "")
+                                    if (t.isNotEmpty()) { textSb.append(t); callbacks.onTextDelta(t) }
+                                }
+                                "thinking_delta" -> {
+                                    val th = delta.optString("thinking", "")
+                                    if (th.isNotEmpty()) { thoughtSb.append(th); callbacks.onThoughtDelta(th) }
+                                }
+                                "input_json_delta" -> {
+                                    curToolJson.append(delta.optString("partial_json", ""))
+                                }
+                            }
+                        }
+                        "content_block_stop" -> {
+                            if (curToolName.isNotEmpty()) {
+                                val args = runCatching { JSONObject(curToolJson.toString().ifBlank { "{}" }) }.getOrElse { JSONObject() }
+                                calls.add(AgentToolCall(curToolId, curToolName, args))
+                                curToolId = ""
+                                curToolName = ""
+                                curToolJson.setLength(0)
+                            }
+                        }
                     }
                 }
             }
-            return LlmTurnResponse(textSb.toString().trim(), calls)
+            return LlmTurnResponse(textSb.toString().trim(), thoughtSb.toString().trim(), calls)
         }
     }
 
-    private fun callOpenAi(
+    private fun callOpenAiStream(
         config: AiRuntimeConfig,
         systemPrompt: String,
         messages: List<LlmTurnMessage>,
         tools: List<AgentToolSpec>,
+        callbacks: LlmStreamCallbacks,
+        isCancelled: () -> Boolean,
     ): LlmTurnResponse {
         val msgArr = JSONArray()
         msgArr.put(JSONObject().put("role", "system").put("content", systemPrompt))
@@ -441,41 +557,83 @@ object AiLlmClient {
 
         val payload = JSONObject()
             .put("model", config.model)
+            .put("stream", true)
             .put("messages", msgArr)
             .put("tools", toolArr)
 
         val req = Request.Builder()
             .url("${config.baseUrl}/chat/completions")
             .header("Authorization", "Bearer ${config.apiKey}")
+            .header("Accept", "text/event-stream")
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
-        httpClient.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw parseFriendlyError("OpenAI", resp.code, body)
-            val root = JSONObject(body)
-            val choices = root.optJSONArray("choices")
-                ?: throw IOException("OpenAI returned no choices: ${body.take(400)}")
-            val msg = choices.getJSONObject(0).getJSONObject("message")
-            val text = msg.optString("content", "").let { if (it == "null") "" else it }
-            val calls = mutableListOf<AgentToolCall>()
-            val tcs = msg.optJSONArray("tool_calls")
-            if (tcs != null) {
-                for (idx in 0 until tcs.length()) {
-                    val tc = tcs.getJSONObject(idx)
-                    val fn = tc.getJSONObject("function")
-                    val argsRaw = fn.optString("arguments", "{}")
-                    val argsJson = runCatching { JSONObject(argsRaw) }.getOrElse { JSONObject() }
-                    calls.add(
-                        AgentToolCall(
-                            id = tc.optString("id"),
-                            name = fn.optString("name"),
-                            arguments = argsJson,
-                        )
-                    )
+        val call = httpClient.newCall(req)
+        call.execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val errBody = resp.body?.string().orEmpty()
+                throw parseFriendlyError("OpenAI", resp.code, errBody)
+            }
+            val stream = resp.body?.byteStream() ?: throw IOException("Empty OpenAI stream")
+            val textSb = StringBuilder()
+            val thoughtSb = StringBuilder()
+            val tcIds = LinkedHashMap<Int, String>()
+            val tcNames = LinkedHashMap<Int, String>()
+            val tcArgs = LinkedHashMap<Int, StringBuilder>()
+
+            BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { br ->
+                var line: String?
+                while (br.readLine().also { line = it } != null) {
+                    if (isCancelled()) {
+                        call.cancel()
+                        throw IOException("Stopped by user.")
+                    }
+                    val l = line!!.trim()
+                    if (!l.startsWith("data:")) continue
+                    val data = l.removePrefix("data:").trim()
+                    if (data.isEmpty() || data == "[DONE]") continue
+                    val ev = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                    val delta = ev.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
+
+                    val r = delta.optString("reasoning_content", "").let { if (it == "null") "" else it }
+                    if (r.isNotEmpty()) { thoughtSb.append(r); callbacks.onThoughtDelta(r) }
+
+                    val c = delta.optString("content", "").let { if (it == "null") "" else it }
+                    if (c.isNotEmpty()) { textSb.append(c); callbacks.onTextDelta(c) }
+
+                    val tcs = delta.optJSONArray("tool_calls")
+                    if (tcs != null) {
+                        for (k in 0 until tcs.length()) {
+                            val tc = tcs.getJSONObject(k)
+                            val idx = tc.optInt("index", k)
+                            val id = tc.optString("id", "")
+                            if (id.isNotEmpty()) tcIds[idx] = id
+                            val fn = tc.optJSONObject("function")
+                            if (fn != null) {
+                                val nm = fn.optString("name", "")
+                                if (nm.isNotEmpty() && !tcNames.containsKey(idx)) {
+                                    tcNames[idx] = nm
+                                    callbacks.onToolCallDetected(nm)
+                                }
+                                val argChunk = fn.optString("arguments", "")
+                                if (argChunk.isNotEmpty()) {
+                                    tcArgs.getOrPut(idx) { StringBuilder() }.append(argChunk)
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            return LlmTurnResponse(text.trim(), calls)
+
+            val calls = tcNames.keys.sorted().map { idx ->
+                val raw = tcArgs[idx]?.toString().orEmpty().ifBlank { "{}" }
+                AgentToolCall(
+                    id = tcIds[idx] ?: "openai_$idx",
+                    name = tcNames[idx].orEmpty(),
+                    arguments = runCatching { JSONObject(raw) }.getOrElse { JSONObject() },
+                )
+            }
+            return LlmTurnResponse(textSb.toString().trim(), thoughtSb.toString().trim(), calls)
         }
     }
 }

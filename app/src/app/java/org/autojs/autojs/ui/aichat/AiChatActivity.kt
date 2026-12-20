@@ -36,6 +36,7 @@ import org.autojs.autojs.util.ViewUtils.setMenuIconsColorByThemeColorLuminance
 import org.autojs.autojs.util.WorkingDirectoryUtils
 import org.autojs.autojs6.R
 import java.io.File
+import java.util.UUID
 
 class AiChatActivity : BaseActivity() {
 
@@ -52,6 +53,9 @@ class AiChatActivity : BaseActivity() {
 
     private var activeRunner: AiAgentRunner? = null
     private var activeJob: Job? = null
+
+    private var streamingThoughtId: String? = null
+    private var streamingAssistantId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,6 +90,7 @@ class AiChatActivity : BaseActivity() {
             onSwitchModel = { AiSettingsActivity.launch(this) },
         )
         recycler.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
+        recycler.itemAnimator = null
         recycler.adapter = adapter
 
         btnSend.setOnClickListener { sendCurrentPrompt() }
@@ -99,7 +104,7 @@ class AiChatActivity : BaseActivity() {
             appendMessage(
                 AiChatMessage(
                     role = "assistant",
-                    content = "Ready to build **${session.scriptName}.js**. Describe step-by-step what you want automated—I'll auto-detect your device/root capabilities, write the script, run it live, inspect the UI, and refine it until it works."
+                    content = "Ready to build **${session.scriptName}.js**. Describe step-by-step what you want automated—I'll show live thinking, inspect your apps and UI, write the script, run it live, and refine it until it works."
                 )
             )
         }
@@ -219,7 +224,6 @@ class AiChatActivity : BaseActivity() {
             Toast.makeText(this, "Nothing to retry yet", Toast.LENGTH_SHORT).show()
             return
         }
-        // Remove trailing error bubbles before retrying cleanly
         var removed = false
         while (session.messages.isNotEmpty() && session.messages.last().role == "error") {
             session.messages.removeAt(session.messages.lastIndex)
@@ -240,24 +244,92 @@ class AiChatActivity : BaseActivity() {
             return
         }
 
+        streamingThoughtId = null
+        streamingAssistantId = null
         setRunningState(true, "Connecting to ${cfg.provider.displayName} (${cfg.model})...")
+
+        val liveListener = object : AiAgentLiveListener {
+            override fun onStatus(status: String) {
+                runOnUiThread { tvStatus.text = status }
+            }
+
+            override fun onThoughtStart() {
+                runOnUiThread {
+                    val id = UUID.randomUUID().toString()
+                    streamingThoughtId = id
+                    appendMessage(AiChatMessage(id = id, role = "thinking", toolName = "Thinking...", content = ""), persist = false)
+                }
+            }
+
+            override fun onThoughtDelta(fullThought: String, elapsedSec: Int) {
+                runOnUiThread {
+                    val id = streamingThoughtId ?: return@runOnUiThread
+                    updateMessageInPlace(id, toolName = "Thinking... (${elapsedSec}s)", content = fullThought, persist = false)
+                }
+            }
+
+            override fun onThoughtFinish(fullThought: String, elapsedSec: Int) {
+                runOnUiThread {
+                    val id = streamingThoughtId ?: return@runOnUiThread
+                    updateMessageInPlace(id, toolName = "Thought for ${elapsedSec}s", content = fullThought, persist = true)
+                    streamingThoughtId = null
+                }
+            }
+
+            override fun onAssistantDelta(fullText: String) {
+                runOnUiThread {
+                    val id = streamingAssistantId
+                    if (id == null) {
+                        val newId = UUID.randomUUID().toString()
+                        streamingAssistantId = newId
+                        appendMessage(AiChatMessage(id = newId, role = "assistant", content = fullText), persist = false)
+                    } else {
+                        updateMessageInPlace(id, content = fullText, persist = false)
+                    }
+                }
+            }
+
+            override fun onAssistantFinish(fullText: String) {
+                runOnUiThread {
+                    val id = streamingAssistantId
+                    if (id == null) {
+                        appendMessage(AiChatMessage(role = "assistant", content = fullText), persist = true)
+                    } else {
+                        updateMessageInPlace(id, content = fullText, persist = true)
+                        streamingAssistantId = null
+                    }
+                }
+            }
+
+            override fun onToolStart(toolName: String, actionLabel: String): String {
+                val id = UUID.randomUUID().toString()
+                runOnUiThread {
+                    streamingAssistantId = null
+                    appendMessage(
+                        AiChatMessage(id = id, role = "tool", toolName = "Running • $toolName", content = actionLabel),
+                        persist = false,
+                    )
+                }
+                return id
+            }
+
+            override fun onToolUpdate(toolMessageId: String, toolName: String, liveBody: String) {
+                runOnUiThread {
+                    updateMessageInPlace(toolMessageId, toolName = "Running • $toolName", content = liveBody, persist = false)
+                }
+            }
+
+            override fun onToolFinish(toolMessageId: String, toolName: String, finalBody: String) {
+                runOnUiThread {
+                    updateMessageInPlace(toolMessageId, toolName = "Done • $toolName", content = finalBody, persist = true)
+                }
+            }
+        }
 
         val runner = AiAgentRunner(
             context = applicationContext,
             session = session,
-            onStatus = { status ->
-                runOnUiThread { tvStatus.text = status }
-            },
-            onToolEvent = { toolName, summary ->
-                runOnUiThread {
-                    appendMessage(AiChatMessage(role = "tool", toolName = toolName, content = summary))
-                }
-            },
-            onAssistantText = { reply ->
-                runOnUiThread {
-                    appendMessage(AiChatMessage(role = "assistant", content = reply))
-                }
-            },
+            listener = liveListener,
         )
         activeRunner = runner
 
@@ -266,8 +338,10 @@ class AiChatActivity : BaseActivity() {
             withContext(Dispatchers.Main) {
                 res.onFailure { err ->
                     val msg = err.message?.takeIf { it.isNotBlank() } ?: err.toString()
-                    appendMessage(AiChatMessage(role = "error", content = msg))
+                    appendMessage(AiChatMessage(role = "error", content = msg), persist = true)
                 }
+                streamingThoughtId = null
+                streamingAssistantId = null
                 activeRunner = null
                 setRunningState(false, "")
             }
@@ -282,11 +356,26 @@ class AiChatActivity : BaseActivity() {
         etPrompt.isEnabled = !running
     }
 
-    private fun appendMessage(msg: AiChatMessage) {
+    private fun appendMessage(msg: AiChatMessage, persist: Boolean = true) {
         session.messages.add(msg)
-        AiSessionStore.upsert(this, session)
+        if (persist) AiSessionStore.upsert(this, session)
         adapter.notifyItemInserted(session.messages.size - 1)
         recycler.scrollToPosition(session.messages.size - 1)
+    }
+
+    private fun updateMessageInPlace(id: String, toolName: String? = null, content: String, persist: Boolean) {
+        val idx = session.messages.indexOfLast { it.id == id }
+        if (idx < 0) return
+        val old = session.messages[idx]
+        session.messages[idx] = old.copy(
+            toolName = toolName ?: old.toolName,
+            content = content,
+        )
+        if (persist) AiSessionStore.upsert(this, session)
+        adapter.notifyItemChanged(idx)
+        if (idx == session.messages.lastIndex) {
+            recycler.scrollToPosition(idx)
+        }
     }
 
     private class MessageAdapter(
@@ -296,19 +385,21 @@ class AiChatActivity : BaseActivity() {
         private val onSwitchModel: () -> Unit,
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
-        private val expandedTools = HashSet<String>()
+        private val expandedCards = HashSet<String>()
 
         companion object {
             private const val TYPE_USER = 1
             private const val TYPE_ASSISTANT = 2
             private const val TYPE_TOOL = 3
             private const val TYPE_ERROR = 4
+            private const val TYPE_THINKING = 5
         }
 
         override fun getItemViewType(position: Int): Int = when (items[position].role) {
             "user" -> TYPE_USER
             "tool" -> TYPE_TOOL
             "error" -> TYPE_ERROR
+            "thinking" -> TYPE_THINKING
             else -> TYPE_ASSISTANT
         }
 
@@ -318,6 +409,7 @@ class AiChatActivity : BaseActivity() {
                 TYPE_USER -> UserVH(inf.inflate(R.layout.item_ai_message_user, parent, false))
                 TYPE_TOOL -> ToolVH(inf.inflate(R.layout.item_ai_message_tool, parent, false))
                 TYPE_ERROR -> ErrorVH(inf.inflate(R.layout.item_ai_message_error, parent, false))
+                TYPE_THINKING -> ThinkingVH(inf.inflate(R.layout.item_ai_message_thinking, parent, false))
                 else -> AssistantVH(inf.inflate(R.layout.item_ai_message_assistant, parent, false))
             }
         }
@@ -336,15 +428,32 @@ class AiChatActivity : BaseActivity() {
                     holder.time.text = AiTextFormatter.formatTime(m.timestamp)
                     holder.btnCopy.setOnClickListener { onCopy(m.content) }
                 }
+                is ThinkingVH -> {
+                    val isLive = m.toolName.startsWith("Thinking")
+                    val expanded = isLive || expandedCards.contains(m.id)
+                    holder.header.text = m.toolName.ifBlank { "Thinking..." }
+                    holder.body.text = m.content
+                    holder.body.maxLines = if (expanded) 120 else 3
+                    holder.toggle.text = if (isLive) "Live" else if (expanded) "Tap to collapse" else "Tap to expand"
+                    holder.card.setOnClickListener {
+                        if (!isLive) {
+                            if (expandedCards.contains(m.id)) expandedCards.remove(m.id) else expandedCards.add(m.id)
+                            notifyItemChanged(holder.bindingAdapterPosition)
+                        }
+                    }
+                }
                 is ToolVH -> {
-                    val expanded = expandedTools.contains(m.id)
-                    holder.header.text = "Tool • ${m.toolName}"
+                    val isLive = m.toolName.startsWith("Running")
+                    val expanded = isLive || expandedCards.contains(m.id)
+                    holder.header.text = m.toolName.ifBlank { "Tool" }
                     holder.body.text = m.content
                     holder.body.maxLines = if (expanded) 100 else 4
-                    holder.toggle.text = if (expanded) "Tap to collapse" else "Tap to expand"
+                    holder.toggle.text = if (isLive) "Live" else if (expanded) "Tap to collapse" else "Tap to expand"
                     holder.card.setOnClickListener {
-                        if (expanded) expandedTools.remove(m.id) else expandedTools.add(m.id)
-                        notifyItemChanged(holder.bindingAdapterPosition)
+                        if (!isLive) {
+                            if (expandedCards.contains(m.id)) expandedCards.remove(m.id) else expandedCards.add(m.id)
+                            notifyItemChanged(holder.bindingAdapterPosition)
+                        }
                     }
                 }
                 is ErrorVH -> {
@@ -364,6 +473,13 @@ class AiChatActivity : BaseActivity() {
             val tv: TextView = v.findViewById(R.id.tv_message)
             val time: TextView = v.findViewById(R.id.tv_time)
             val btnCopy: TextView = v.findViewById(R.id.btn_copy)
+        }
+
+        class ThinkingVH(v: View) : RecyclerView.ViewHolder(v) {
+            val card: View = v.findViewById(R.id.thinking_card)
+            val header: TextView = v.findViewById(R.id.tv_thinking_header)
+            val toggle: TextView = v.findViewById(R.id.tv_thinking_toggle)
+            val body: TextView = v.findViewById(R.id.tv_thinking_body)
         }
 
         class ToolVH(v: View) : RecyclerView.ViewHolder(v) {
