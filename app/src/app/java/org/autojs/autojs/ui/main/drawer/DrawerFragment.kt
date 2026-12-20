@@ -80,6 +80,7 @@ import org.autojs.autojs.ui.floating.CircularMenu
 import org.autojs.autojs.ui.floating.CircularMenuManager
 import org.autojs.autojs.ui.fragment.BindingDelegates.viewBinding
 import org.autojs.autojs.ui.main.MainActivity
+import org.autojs.autojs.ui.aichat.AiChatListActivity
 import org.autojs.autojs.ui.settings.AboutActivity
 import org.autojs.autojs.ui.settings.PreferencesActivity
 import org.autojs.autojs.ui.settings.TrashAndVersionHistorySettingsActivity
@@ -168,6 +169,7 @@ open class DrawerFragment : Fragment() {
     private lateinit var mThemeColorItem: DrawerMenuShortcutItem
     private lateinit var mTrashItem: DrawerMenuShortcutItem
     private lateinit var mVersionHistoryItem: DrawerMenuShortcutItem
+    private lateinit var mAiChatItem: DrawerMenuShortcutItem
     private lateinit var mAboutAppAndDevItem: DrawerMenuShortcutItem
 
     private lateinit var mA11yTool: AccessibilityTool
@@ -858,6 +860,14 @@ open class DrawerFragment : Fragment() {
             setLongClickAction { TrashAndVersionHistorySettingsActivity.launch(mContext) }
         }
 
+        mAiChatItem = DrawerMenuShortcutItem(
+            icon = R.drawable.ic_ai_sparkle,
+            title = R.string.text_ai_chat,
+        ).apply {
+            setAction { AiChatListActivity.launch(mContext) }
+            subtitle = getString(R.string.text_ai_chat_subtitle)
+        }
+
         mAboutAppAndDevItem = DrawerMenuShortcutItem(
             icon = R.drawable.ic_about,
             title = R.string.text_about_app_and_developer,
@@ -1119,6 +1129,7 @@ open class DrawerFragment : Fragment() {
             mAccessibilityServiceItem,
             mForegroundServiceItem,
             DrawerMenuGroup(R.string.text_tools),
+            mAiChatItem,
             mFloatingButtonItem,
             mPointerLocationItem,
             mScreenColorPickerItem,

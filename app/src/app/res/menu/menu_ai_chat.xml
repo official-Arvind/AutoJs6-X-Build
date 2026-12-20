@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/action_run_script"
+        android:icon="@drawable/ic_play_media"
+        android:title="@string/text_ai_run_script"
+        app:showAsAction="always" />
+    <item
+        android:id="@+id/action_view_script"
+        android:icon="@drawable/ic_ai_code"
+        android:title="@string/text_ai_view_script"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/action_ai_settings"
+        android:icon="@drawable/ic_settings"
+        android:title="@string/text_ai_settings"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_clear_chat"
+        android:title="@string/text_ai_clear_chat"
+        app:showAsAction="never" />
+</menu>

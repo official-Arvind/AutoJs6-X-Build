@@ -5,6 +5,13 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <item
+        android:id="@+id/action_ai_chat"
+        android:icon="@drawable/ic_ai_sparkle"
+        android:title="@string/text_ai_chat"
+        tools:iconTint="@color/md_black_1000"
+        app:showAsAction="always" />
+
+    <item
         android:id="@+id/action_log"
         android:icon="@drawable/ic_ali_log"
         android:title="@string/text_log"

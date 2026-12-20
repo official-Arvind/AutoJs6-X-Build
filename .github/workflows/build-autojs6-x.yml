@@ -1,0 +1,45 @@
+name: Build AutoJs6 X APK
+
+on:
+  push:
+    branches: [ "master", "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-autojs6-x-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 and Gradle cache
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Assemble AutoJs6 X App Debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleAppDebug --no-daemon --build-cache --console=plain --stacktrace
+
+      - name: List built APKs
+        run: find app/build/outputs/apk -name "*.apk" -ls
+
+      - name: Upload AutoJs6 X APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: autojs6-x-apks
+          path: app/build/outputs/apk/app/debug/*.apk
+          if-no-files-found: error
+          compression-level: 0

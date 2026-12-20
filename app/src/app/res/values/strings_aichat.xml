@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">AutoJs6 X</string>
+    <string name="text_ai_chat">AI Automation</string>
+    <string name="text_ai_chat_subtitle">Chat with AI to build &amp; self-test scripts</string>
+    <string name="text_ai_settings">AI API Settings</string>
+    <string name="text_ai_settings_summary">Configure Gemini, Claude, or OpenAI provider, API key &amp; model</string>
+    <string name="key_ai_settings" translatable="false">key_ai_settings</string>
+    <string name="text_ai_category">AutoJs6 X AI</string>
+    <string name="text_ai_new_chat">New Automation</string>
+    <string name="text_ai_run_script">Run Script</string>
+    <string name="text_ai_view_script">View Script</string>
+    <string name="text_ai_clear_chat">Clear Chat</string>
+    <string name="text_ai_stop">Stop</string>
+    <string name="text_ai_send">Send</string>
+    <string name="text_ai_fetch_models">Fetch Models</string>
+    <string name="text_ai_save_settings">Save Settings</string>
+</resources>

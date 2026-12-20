@@ -44,6 +44,7 @@ import org.autojs.autojs.ui.error.HangNotice
 import org.autojs.autojs.ui.explorer.ExplorerView
 import org.autojs.autojs.ui.explorer.ExplorerViewStateLifecyclePolicy
 import org.autojs.autojs.ui.floating.CircularMenuManager
+import org.autojs.autojs.ui.aichat.AiChatListActivity
 import org.autojs.autojs.ui.log.LogActivity
 import org.autojs.autojs.ui.main.drawer.DrawerFragment.Companion.Event.OnDrawerClosed
 import org.autojs.autojs.ui.main.drawer.DrawerFragment.Companion.Event.OnDrawerOpened
@@ -467,6 +468,10 @@ class MainActivity : BaseActivity(), DelegateHost, HostActivity, IntentUtils.App
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == R.id.action_ai_chat) {
+            AiChatListActivity.launch(this)
+            return true
+        }
         if (item.itemId == R.id.action_log) {
             LogActivity.launch(this)
             return true

@@ -30,6 +30,10 @@ class PreferencesFragment : PreferenceFragmentCompat(), SharedPreferences.OnShar
         setPreferencesFromResource(R.xml.fragment_preferences, rootKey)
         findPreference<Preference>(getString(R.string.key_screen_capture_scope))?.isVisible =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        findPreference<Preference>(getString(R.string.key_ai_settings))?.setOnPreferenceClickListener {
+            org.autojs.autojs.ui.aichat.AiSettingsActivity.launch(requireActivity())
+            true
+        }
         findPreference<Preference>(getString(R.string.key_setup_wizards))?.setOnPreferenceClickListener {
             SetupWizards.showChooser(requireActivity())
             true

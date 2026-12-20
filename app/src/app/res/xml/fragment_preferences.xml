@@ -4,6 +4,18 @@
 
     <org.autojs.autojs.theme.preference.ThemeColorPreferenceCategory
         app:layout="@layout/preference_category_custom"
+        app:title="@string/text_ai_category">
+
+        <org.autojs.autojs.theme.preference.MaterialPreference
+            app:layout="@layout/preference_custom"
+            app:key="@string/key_ai_settings"
+            app:title="@string/text_ai_settings"
+            app:summary="@string/text_ai_settings_summary" />
+
+    </org.autojs.autojs.theme.preference.ThemeColorPreferenceCategory>
+
+    <org.autojs.autojs.theme.preference.ThemeColorPreferenceCategory
+        app:layout="@layout/preference_category_custom"
         app:title="@string/text_appearance">
 
         <org.autojs.autojs.ui.settings.AppLanguagePreference

@@ -766,5 +766,20 @@
             android:exported="false"
             android:taskAffinity="org.autojs.autojs.core.plugin.center.PluginStorageAccessActivity"
             android:theme="@style/ScriptTheme.Transparent" />
+        <activity
+            android:name="org.autojs.autojs.ui.aichat.AiChatListActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.Settings" />
+
+        <activity
+            android:name="org.autojs.autojs.ui.aichat.AiChatActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/AppTheme.Settings" />
+
+        <activity
+            android:name="org.autojs.autojs.ui.aichat.AiSettingsActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.Settings" />
     </application>
 </manifest>
